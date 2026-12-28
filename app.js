@@ -4,433 +4,244 @@ import fs from "node:fs";
 import path from "node:path";
 
 const app = express();
-const PORT = Number(process.env.PORT) || 10000;
+const PORT = Number(process.env.PORT || 10000);
 const BOT_TOKEN = process.env.BOT_TOKEN || "";
-const DB_FILE = path.join(process.cwd(), "db.json");
+const DB_FILE = path.resolve(process.env.DB_FILE || "./db.json");
 
-app.disable("x-powered-by");
 app.use(express.json({ limit: "32kb" }));
 
-const ITEMS = [
-  { id: "bear", icon: "🧸", name: "Ведмедик" },
-  { id: "heart", icon: "💝", name: "Серце" },
-  { id: "rose", icon: "🌹", name: "Роза" },
-  { id: "gift", icon: "🎁", name: "Подарунок" },
-  { id: "cake", icon: "🎂", name: "Торт" },
-  { id: "bouquet", icon: "💐", name: "Букет" },
-  { id: "ring", icon: "💍", name: "Кільце" },
-  { id: "diamond", icon: "💎", name: "Алмаз" },
-  { id: "lollipop", icon: "🍭", name: "Lol Pop" }
-];
-
-const CASES = [
-  { id: "farm", name: "Фармкейс", icon: "🎃", description: "Почни свою колекцію", reward: "bear" },
-  { id: "start", name: "Стартовий", icon: "👻", description: "Перші подарунки", reward: "heart" },
-  { id: "neon", name: "Неоновий", icon: "🦇", description: "Яскравий предмет", reward: "diamond" },
-  { id: "nft", name: "NFT кейс", icon: "🧛", description: "Особливий предмет", reward: "lollipop" }
-];
-
-function loadDb() {
-  try {
-    if (!fs.existsSync(DB_FILE)) return { users: {} };
+let db = { users: {} };
+try {
+  if (fs.existsSync(DB_FILE)) {
     const parsed = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
-    if (!parsed || typeof parsed !== "object" || !parsed.users) return { users: {} };
-    return parsed;
-  } catch (error) {
-    console.error("Не вдалося прочитати db.json:", error.message);
-    return { users: {} };
+    if (parsed && typeof parsed === "object" && parsed.users) db = parsed;
   }
+} catch (error) {
+  console.error("Не вдалося прочитати db.json:", error.message);
 }
 
-let db = loadDb();
-
 function saveDb() {
-  const tempFile = `${DB_FILE}.tmp`;
-  fs.writeFileSync(tempFile, JSON.stringify(db, null, 2), "utf8");
-  fs.renameSync(tempFile, DB_FILE);
+  const tmp = DB_FILE + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(db, null, 2), "utf8");
+  fs.renameSync(tmp, DB_FILE);
 }
 
 function safeEqualHex(a, b) {
-  if (typeof a !== "string" || typeof b !== "string" ||
-      !/^[a-f0-9]+$/i.test(a) || !/^[a-f0-9]+$/i.test(b)) return false;
-  const aa = Buffer.from(a, "hex");
-  const bb = Buffer.from(b, "hex");
-  return aa.length === bb.length && crypto.timingSafeEqual(aa, bb);
+  if (!/^[a-f0-9]{64}$/i.test(a) || !/^[a-f0-9]{64}$/i.test(b)) return false;
+  return crypto.timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
 }
 
 function verifyTelegramInitData(initData) {
-  if (!BOT_TOKEN) return { ok: false, reason: "BOT_TOKEN не налаштовано на сервері." };
-  if (typeof initData !== "string" || !initData) return { ok: false, reason: "Немає Telegram initData." };
-
+  if (!BOT_TOKEN || !initData || typeof initData !== "string") return null;
   const params = new URLSearchParams(initData);
-  const receivedHash = params.get("hash");
-  if (!receivedHash) return { ok: false, reason: "У initData немає hash." };
+  const hash = params.get("hash");
+  const authDate = Number(params.get("auth_date"));
+  if (!hash || !Number.isFinite(authDate)) return null;
+  if (Math.abs(Date.now() / 1000 - authDate) > 86400) return null;
 
   params.delete("hash");
-  const entries = [...params.entries()].sort(([a], [b]) => a.localeCompare(b));
-  const dataCheckString = entries.map(([key, value]) => `${key}=${value}`).join("\n");
-  const secretKey = crypto.createHmac("sha256", "WebAppData").update(BOT_TOKEN).digest();
-  const calculatedHash = crypto.createHmac("sha256", secretKey).update(dataCheckString).digest("hex");
+  const checkString = [...params.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, value]) => `${key}=${value}`)
+    .join("\n");
+  const secret = crypto.createHmac("sha256", "WebAppData").update(BOT_TOKEN).digest();
+  const calculated = crypto.createHmac("sha256", secret).update(checkString).digest("hex");
+  if (!safeEqualHex(calculated, hash)) return null;
 
-  if (!safeEqualHex(calculatedHash, receivedHash)) {
-    return { ok: false, reason: "Не вдалося перевірити Telegram initData." };
-  }
-
-  const authDate = Number(params.get("auth_date"));
-  const now = Math.floor(Date.now() / 1000);
-  if (!Number.isFinite(authDate) || authDate > now + 60 || now - authDate > 86400) {
-    return { ok: false, reason: "Telegram initData застаріло. Перезапусти застосунок." };
-  }
-
-  let user;
   try {
-    user = JSON.parse(params.get("user") || "null");
+    const user = JSON.parse(params.get("user") || "{}");
+    if (!user.id) return null;
+    return { id: String(user.id), name: String(user.first_name || "Гравець").slice(0, 64) };
   } catch {
-    return { ok: false, reason: "Некоректні дані користувача Telegram." };
+    return null;
   }
-  if (!user || !Number.isSafeInteger(Number(user.id))) {
-    return { ok: false, reason: "Не знайдено Telegram ID." };
-  }
-  return { ok: true, user };
 }
 
-function getUser(userInfo) {
-  const id = String(userInfo.id);
-  if (!db.users[id]) {
-    db.users[id] = {
-      id,
-      name: String(userInfo.first_name || "Гравець").slice(0, 64),
-      balance: 5000,
-      inventory: [],
-      opened: 0,
-      taskClaimed: false,
-      lastDaily: null,
-      createdAt: new Date().toISOString()
+const ITEMS = [
+  ["🧸", "Ведмедик", 13], ["💝", "Серце", 13], ["🌹", "Роза", 21],
+  ["🎁", "Подарунок", 21], ["🎂", "Торт", 43], ["💐", "Букет", 43],
+  ["💍", "Кільце", 83], ["💎", "Алмаз", 83], ["🍭", "Lol Pop", 500],
+  ["🎃", "Гарбуз", 7], ["👻", "Привид", 15], ["🦇", "Кажан", 38]
+];
+const CASES = [
+  { name: "Фармкейс", icon: "🎃", items: [0, 9, 1, 10, 2] },
+  { name: "Стартовий", icon: "👻", items: [1, 3, 10, 4, 5] },
+  { name: "Неоновий", icon: "🦇", items: [2, 6, 7, 11, 8] },
+  { name: "NFT кейс", icon: "🧛", items: [3, 5, 6, 7, 8] }
+];
+
+function getUser(req) {
+  const telegramUser = verifyTelegramInitData(req.body?.initData);
+  if (telegramUser) return telegramUser;
+  if (BOT_TOKEN) return null; // У production не приймаємо підробленого користувача.
+  return { id: "local-demo", name: "Гравець (демо)" };
+}
+
+function getData(user) {
+  if (!db.users[user.id]) {
+    db.users[user.id] = {
+      name: user.name, bal: 5000, inv: [], opened: 0,
+      task: false, lastDaily: 0, sequence: 0
     };
     saveDb();
-  } else {
-    db.users[id].name = String(userInfo.first_name || db.users[id].name || "Гравець").slice(0, 64);
-    if (!Array.isArray(db.users[id].inventory)) db.users[id].inventory = [];
-    if (!Number.isFinite(db.users[id].balance)) db.users[id].balance = 5000;
   }
-  return db.users[id];
+  const data = db.users[user.id];
+  data.name = user.name || data.name;
+  if (!Array.isArray(data.inv)) data.inv = [];
+  return data;
 }
-
-function publicState(user) {
-  return {
-    ok: true,
-    name: user.name,
-    balance: user.balance,
-    inventory: user.inventory,
-    opened: user.opened,
-    taskClaimed: user.taskClaimed,
-    lastDaily: user.lastDaily,
-    items: ITEMS,
-    cases: CASES
-  };
-}
-
-app.get("/health", (_req, res) => res.json({ ok: true, service: "VINOR CASES" }));
 
 app.post("/api", (req, res) => {
   try {
-    const { action, initData, caseId, itemId } = req.body || {};
-    const auth = verifyTelegramInitData(initData);
-    if (!auth.ok) return res.status(401).json({ ok: false, error: auth.reason });
-
-    const user = getUser(auth.user);
+    const user = getUser(req);
+    if (!user) return res.status(401).json({ error: "Не вдалося перевірити Telegram. Відкрий Mini App через свого бота." });
+    const d = getData(user);
+    const { action } = req.body || {};
+    const result = {};
 
     if (action === "state") {
-      return res.json(publicState(user));
-    }
-
-    if (action === "open") {
-      const selectedCase = CASES.find(item => item.id === caseId);
-      if (!selectedCase) return res.status(400).json({ ok: false, error: "Такого кейса не існує." });
-
-      // Безкоштовна колекційна механіка: нагорода заздалегідь визначена,
-      // немає ставок, випадкових шансів або обміну предметів на валюту.
-      const reward = ITEMS.find(item => item.id === selectedCase.reward);
-      const inventoryEntry = {
-        uid: crypto.randomUUID(),
-        itemId: reward.id,
-        openedAt: new Date().toISOString(),
-        caseName: selectedCase.name
-      };
-      user.inventory.push(inventoryEntry);
-      user.opened += 1;
-      saveDb();
-      return res.json({ ...publicState(user), reward });
-    }
-
-    if (action === "daily") {
-      const today = new Date().toISOString().slice(0, 10);
-      if (user.lastDaily === today) {
-        return res.status(409).json({ ...publicState(user), error: "Щоденний бонус уже отримано сьогодні." });
+      // Повертаємо актуальний стан нижче.
+    } else if (action === "open") {
+      const caseIndex = Number(req.body.n);
+      const count = Math.max(1, Math.min(5, Math.floor(Number(req.body.count) || 1)));
+      if (!Number.isInteger(caseIndex) || !CASES[caseIndex]) {
+        return res.status(400).json({ error: "Невідомий кейс." });
       }
-      user.balance += 2;
-      user.lastDaily = today;
-      saveDb();
-      return res.json({ ...publicState(user), message: "Отримано +2 віртуальні бали!" });
-    }
-
-    if (action === "task") {
-      if (user.taskClaimed) {
-        return res.status(409).json({ ...publicState(user), error: "Це завдання вже виконано." });
+      // Безкоштовна детермінована колекція: жодних ставок, випадкових шансів чи списання балансу.
+      result.wins = [];
+      for (let i = 0; i < count; i++) {
+        const list = CASES[caseIndex].items;
+        const itemIndex = list[d.sequence % list.length];
+        d.sequence += 1;
+        d.opened += 1;
+        d.inv.push(itemIndex);
+        result.wins.push(itemIndex);
       }
-      if (user.opened < 3) {
-        return res.status(400).json({ ...publicState(user), error: "Відкрий 3 безкоштовні кейси, щоб виконати завдання." });
+      if (d.opened >= 3) result.taskReady = true;
+    } else if (action === "remove") {
+      const index = Number(req.body.index);
+      if (!Number.isInteger(index) || index < 0 || index >= d.inv.length) {
+        return res.status(400).json({ error: "Предмет не знайдено." });
       }
-      user.balance += 5;
-      user.taskClaimed = true;
-      saveDb();
-      return res.json({ ...publicState(user), message: "Завдання виконано: +5 віртуальних балів!" });
+      d.inv.splice(index, 1);
+    } else if (action === "removeAll") {
+      d.inv = [];
+    } else if (action === "daily") {
+      if (Date.now() - d.lastDaily < 86400000) {
+        return res.status(400).json({ error: "Щоденний бонус уже отримано. Спробуй пізніше." });
+      }
+      d.lastDaily = Date.now();
+      d.bal += 2;
+    } else if (action === "task") {
+      if (d.opened < 3 || d.task) return res.status(400).json({ error: "Завдання ще не готове." });
+      d.task = true;
+      d.bal += 5;
+    } else if (action !== "state") {
+      return res.status(400).json({ error: "Невідома дія." });
     }
 
-    if (action === "remove") {
-      const index = user.inventory.findIndex(entry => entry.uid === itemId);
-      if (index < 0) return res.status(404).json({ ...publicState(user), error: "Предмет не знайдено." });
-      user.inventory.splice(index, 1);
-      saveDb();
-      return res.json({ ...publicState(user), message: "Предмет прибрано з колекції." });
-    }
-
-    if (action === "clearInventory") {
-      user.inventory = [];
-      saveDb();
-      return res.json({ ...publicState(user), message: "Колекцію очищено." });
-    }
-
-    return res.status(400).json({ ok: false, error: "Невідома дія." });
+    saveDb();
+    res.json({
+      bal: d.bal, inv: d.inv, opened: d.opened, task: d.task,
+      lastDaily: d.lastDaily, name: d.name, items: ITEMS, cases: CASES, ...result
+    });
   } catch (error) {
     console.error("API error:", error);
-    return res.status(500).json({ ok: false, error: "Внутрішня помилка сервера." });
+    res.status(500).json({ error: "Внутрішня помилка сервера." });
   }
 });
 
-const html = `<!doctype html>
-<html lang="uk">
-<head>
-<meta charset="utf-8">
+const html = String.raw`<!doctype html>
+<html lang="uk"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#120b14">
-<title>VINOR CASES</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<title>VINOR CASES</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{--bg:#120b14;--card:#2a1630;--card2:#351d3b;--ink:#fff3e6;--mute:#c4a99f;--gold:#ff8a1f;--line:#56304f;--green:#9be85e}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at top,#32183b 0,#120b14 48%);color:var(--ink);font-family:Arial,sans-serif;min-height:100vh}
-.wrap{max-width:720px;margin:auto;padding:16px 14px 34px}.top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
-.brand{font-weight:900;font-size:22px;letter-spacing:.5px}.balance{background:#211426;border:1px solid var(--line);border-radius:14px;padding:9px 12px;font-weight:800;color:#ffd18c;white-space:nowrap}
-.profile{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:12px;padding:10px;font-size:18px}
-.hero{background:linear-gradient(135deg,#45204b,#24152d);border:1px solid #69375f;border-radius:20px;padding:18px;margin-bottom:16px}
-.hero h1{font-size:22px;margin:0 0 7px}.hero p{color:var(--mute);margin:0;line-height:1.4;font-size:14px}
-.nav{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:15px 0}
-.nav button{background:var(--card);border:1px solid var(--line);color:var(--ink);border-radius:13px;padding:12px 4px;font-weight:700;font-size:12px}
-.nav button.active{background:#57305c;border-color:var(--gold);color:#ffd18c}
-h2{font-size:19px;margin:18px 0 12px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
-.case{background:linear-gradient(145deg,#35203b,#211426);border:1px solid var(--line);border-radius:17px;padding:17px;text-align:center}
-.case .emoji{font-size:42px}.case h3{margin:7px 0 4px;font-size:16px}.case p{color:var(--mute);font-size:12px;min-height:28px;margin:0 0 12px}
-button.primary{width:100%;background:linear-gradient(90deg,#ff8a1f,#ffc05c);border:0;border-radius:12px;padding:12px;color:#271323;font-weight:900;font-size:14px}
-button.secondary{background:#3b2441;border:1px solid var(--line);color:var(--ink);border-radius:11px;padding:10px 12px;font-weight:700}
-.panel{background:#211426;border:1px solid var(--line);border-radius:16px;padding:15px;margin:12px 0}
-.muted{color:var(--mute);font-size:13px;line-height:1.5}.item{display:flex;align-items:center;gap:10px;background:#2b1a31;border:1px solid var(--line);border-radius:13px;padding:11px;margin-bottom:8px}
-.item .emoji{font-size:28px}.item .info{flex:1}.item strong{display:block}.item small{color:var(--mute)}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row>*{flex:1}
-.notice{padding:11px 13px;background:#211426;border:1px solid var(--line);border-radius:12px;color:#ffd18c;font-size:13px;margin:12px 0}
-.hidden{display:none!important}.empty{text-align:center;padding:25px;color:var(--mute);background:#211426;border:1px dashed var(--line);border-radius:15px}
-footer{text-align:center;color:#8f788e;font-size:11px;padding:25px 0 5px}
-@media(max-width:390px){.brand{font-size:18px}.nav button{font-size:11px}.wrap{padding:12px 10px}}
-</style>
-</head>
-<body>
-<div class="wrap">
-  <header class="top">
-    <div class="brand">🎃 VINOR CASES</div>
-    <div class="balance">⭐ <span id="balance">5000</span></div>
-    <button class="profile" onclick="showTab('profile')" aria-label="Профіль">👤</button>
-  </header>
-  <section class="hero">
-    <h1>Твоя колекція подарунків</h1>
-    <p>Відкривай безкоштовні колекційні кейси та збирай предмети. Зірки тут — лише віртуальні бали, без поповнення чи виведення.</p>
-  </section>
-  <nav class="nav">
-    <button id="nav-cases" class="active" onclick="showTab('cases')">🎁<br>Кейси</button>
-    <button id="nav-bonuses" onclick="showTab('bonuses')">🎉<br>Бонуси</button>
-    <button id="nav-inventory" onclick="showTab('inventory')">🎒<br>Інвентар</button>
-    <button id="nav-profile" onclick="showTab('profile')">👤<br>Профіль</button>
-  </nav>
-
-  <main id="tab-cases">
-    <h2>🎁 Обери кейс</h2>
-    <div class="grid" id="cases"></div>
-    <div id="reward" class="panel hidden"></div>
-  </main>
-
-  <main id="tab-bonuses" class="hidden">
-    <h2>🎉 Бонуси та завдання</h2>
-    <div class="panel">
-      <h3>Щоденний бонус</h3>
-      <p class="muted">Отримуй +2 віртуальні бали раз на день.</p>
-      <button class="primary" id="dailyBtn" onclick="act('daily')">Забрати +2 ⭐</button>
-    </div>
-    <div class="panel">
-      <h3>Колекціонер</h3>
-      <p class="muted">Відкрий 3 безкоштовні кейси та отримай +5 віртуальних балів.</p>
-      <button class="primary" id="taskBtn" onclick="act('task')">Забрати +5 ⭐</button>
-    </div>
-  </main>
-
-  <main id="tab-inventory" class="hidden">
-    <div class="row"><h2 style="flex:2">🎒 Інвентар</h2><button class="secondary" onclick="clearInventory()">Очистити все</button></div>
-    <div id="inventory"></div>
-  </main>
-
-  <main id="tab-profile" class="hidden">
-    <h2>👤 Профіль</h2>
-    <div class="panel">
-      <p class="muted">Гравець</p><h3 id="playerName">Гравець</h3>
-      <div class="row"><div><strong id="opened">0</strong><p class="muted">Відкрито кейсів</p></div><div><strong id="itemCount">0</strong><p class="muted">Предметів у колекції</p></div></div>
-      <p class="muted">Баланс — це демонстраційні віртуальні бали. Вони не мають грошової вартості, не купуються та не виводяться.</p>
-    </div>
-  </main>
-  <div id="status" class="notice hidden" role="status"></div>
-  <footer>❤️ VINOR CASES — збирай свою колекцію</footer>
-</div>
+:root{--bg:#120b14;--card:#2a1630;--ink:#fff3e6;--mute:#c4a99f;--gold:#ff8a1f}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif;padding:16px 16px calc(80px + env(safe-area-inset-bottom))}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px}h1{font:900 20px Impact,system-ui;letter-spacing:1px;margin:0;flex:1}h1 span{color:var(--gold);display:block;font-size:13px}
+.bal{color:var(--gold);font-weight:700}button{font:inherit;font-weight:700;border:0;border-radius:10px;padding:12px;background:var(--gold);color:#241a00}button:disabled{opacity:.45}
+header button{padding:8px 10px;background:#7b2d9b;color:#fff}#ava{border-radius:50%;width:40px;height:40px;padding:0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}.box{background:var(--card);border-radius:14px;padding:14px;text-align:center}.box b{display:block;font-size:40px}.box button{width:100%;margin-top:8px}
+.game{aspect-ratio:3/4;display:flex;flex-direction:column;justify-content:flex-end;align-items:flex-start;text-align:left;border-radius:18px;font-size:21px;color:#fff;background:radial-gradient(circle at 50% 35%,#fff5,transparent 55%),linear-gradient(var(--c),#140f33)}
+.game i{font-style:normal;font-size:72px;margin:auto}.game small{font-size:15px;color:var(--gold)}
+#msg{text-align:center;min-height:24px;margin:6px 0;font-size:13px}.mute{color:var(--mute);font-size:13px}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;padding:12px 16px calc(12px + env(safe-area-inset-bottom));border-radius:24px 24px 0 0;background:#24102b}
+nav button{flex:1;font-size:13px;padding:12px 4px;background:none;color:var(--ink)}nav button.on{background:#6a2c80}
+[hidden]{display:none!important}.reel{position:relative;overflow:hidden;background:var(--card);border-radius:14px;margin-top:8px;height:90px}.strip{display:flex;position:absolute;left:0}.it{flex:0 0 90px;height:90px;display:flex;flex-direction:column;justify-content:center;align-items:center;font-size:36px;border-bottom:5px solid var(--gold)}.it small{font-size:12px}.mark{position:absolute;left:50%;top:0;bottom:0;width:2px;background:var(--gold)}
+#opts{display:flex;gap:6px;margin-top:10px}#opts button{flex:1;padding:10px 0}.alt{background:var(--card);color:var(--ink)}
+#reels .reel{height:56px;margin-top:4px}#reels .it{height:56px;font-size:22px;line-height:1.1;border-bottom-width:3px}#reels .it small{font-size:10px}
+#case h2{margin:8px 0;font-size:18px}.drops{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;font-size:13px}
+#won{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px}#won button{padding:8px 4px;font-size:13px}
+#field{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:12px 0}#field button{aspect-ratio:1;background:var(--card);color:var(--ink);font-size:26px;padding:0}
+</style></head><body>
+<header><h1>🎃 VINOR<span> HALLOWEEN</span></h1><span class="bal">⭐ <span id="bal">5000</span></span><button disabled title="Віртуальні бали">Поповнити</button><button id="ava" aria-label="Профіль" onclick="tab('inv')">👤</button></header>
+<section id="menu"><h2>Ігри</h2><div class="grid">
+<button class="game" style="--c:#d35400" onclick="tab('shop')"><i>🎁</i>Кейси</button>
+<button class="game" style="--c:#5b1a8b" onclick="tab('puzzle')"><i>🧩</i>Пазл</button>
+<button class="game" style="--c:#8b1a1a" onclick="tab('bon')"><i>⭐</i>Бонуси</button>
+<button class="game" style="--c:#2f6b1f" onclick="tab('inv')"><i>🎒</i>Інвентар</button></div></section>
+<section id="shop" hidden><div class="grid" id="cases"></div><div id="case" hidden>
+<button class="alt" onclick="pickCase(null)">‹ Назад</button><h2 id="ctitle"></h2><div id="reels"></div><div id="msg"></div><div id="won"></div>
+<button id="open" style="width:100%">Відкрити</button>
+<div id="opts"><button id="x1" class="alt" onclick="setX(1)">x1</button><button id="x2" class="alt" onclick="setX(2)">x2</button><button id="x3" class="alt" onclick="setX(3)">x3</button><button id="x4" class="alt" onclick="setX(4)">x4</button><button id="x5" class="alt" onclick="setX(5)">x5</button></div>
+<h2>Колекція кейса</h2><div class="drops" id="drops"></div></div></section>
+<section id="bon" hidden><h2>Бонуси</h2><p>Щоденний подарунок · раз на 24 години</p><button id="daily" style="width:100%">Забрати +2 ⭐</button><h2>Завдання</h2><p>Збери 3 предмети: <span id="prog"></span></p><button id="task">Забрати 5 ⭐</button></section>
+<section id="inv" hidden><h2 id="who">Профіль</h2><p class="mute">Зірки — лише віртуальні бали. Їх не можна купити, продати чи вивести.</p><p>Інвентар</p><button id="all" style="width:100%">Очистити інвентар</button><div class="grid" id="items"></div></section>
+<section id="puzzle" hidden><h2>Пазл</h2><p>Знайди однакові символи. Це тренувальна гра без ставок і витрат балів.</p><div id="field"></div><p id="puzzleInfo">Відкрий дві клітинки.</p><button id="resetPuzzle" class="alt" style="width:100%">Нова гра</button></section>
+<p class="mute">Ігрові бали та предмети є віртуальними й не мають грошової вартості.</p>
+<nav><button id="n-menu" onclick="tab('menu')">Ігри</button><button id="n-shop" onclick="tab('shop')">Кейси</button><button id="n-bon" onclick="tab('bon')">Бонуси</button></nav>
 <script>
-const tg = window.Telegram?.WebApp;
-tg?.ready();
-tg?.expand();
-let S = { balance:5000, inventory:[], opened:0, taskClaimed:false, lastDaily:null, items:[], cases:[] };
-let busy = false;
+const tg=window.Telegram&&window.Telegram.WebApp;if(tg){tg.ready();tg.expand()}
+const $=id=>document.getElementById(id);let S=null,busy=false,cur=null,count=1,won=[];
+async function call(action,extra={}) {
+ const r=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...extra,initData:tg?tg.initData:''})});
+ const data=await r.json();if(!r.ok)throw new Error(data.error||'Помилка запиту');S=data;return data;
+}
+function cell(i){const item=S.items[i];return '<div class="it">'+item[0]+'<small>'+item[1]+'</small></div>'}
+function draw(){
+ if(!S)return;$('bal').textContent=S.bal;$('who').textContent='Профіль: '+S.name;
+ $('cases').innerHTML=S.cases.map((c,n)=>'<button class="game" style="--c:#d35400" onclick="pickCase('+n+')"><i>'+c.icon+'</i>'+c.name+'<small>Безкоштовно</small></button>').join('');
+ $('cases').hidden=cur!==null;$('case').hidden=cur===null;
+ for(let k=1;k<=5;k++)$('x'+k).className=k===count?'':'alt';
+ if(cur!==null){const c=S.cases[cur];$('ctitle').textContent=c.icon+' '+c.name;$('open').textContent='Відкрити ×'+count;$('drops').innerHTML=c.items.map(i=>'<div class="box"><b>'+S.items[i][0]+'</b>'+S.items[i][1]+'</div>').join('')}
+ $('items').innerHTML=S.inv.length?S.inv.map((i,n)=>'<div class="box"><b>'+S.items[i][0]+'</b>'+S.items[i][1]+'<button onclick="removeItem('+n+')">Прибрати</button></div>').join(''):'<p>Інвентар порожній. Відкрий безкоштовний кейс.</p>';
+ $('prog').textContent=Math.min(S.opened,3)+' з 3';$('daily').disabled=Date.now()-S.lastDaily<86400000;
+ $('all').disabled=!S.inv.length;$('task').disabled=S.opened<3||S.task;
+}
+function reels(wins){$('reels').innerHTML=wins.map((w,i)=>'<div class="reel"><div class="strip" id="strip'+i+'">'+Array.from({length:12},(_,j)=>cell(j===11?w:S.cases[cur].items[j%S.cases[cur].items.length])).join('')+'</div><div class="mark"></div></div>').join('')}
+function pickCase(n){if(busy)return;cur=n;won=[];$('won').innerHTML='';$('msg').textContent='';draw()}
+function setX(n){if(busy)return;count=n;draw()}
+async function act(action,extra={}){if(busy)return;busy=true;try{await call(action,extra);draw()}catch(e){alert(e.message)}finally{busy=false}}
+async function removeItem(index){await act('remove',{index})}
+$('all').onclick=()=>act('removeAll');$('daily').onclick=()=>act('daily');$('task').onclick=()=>act('task');
+$('open').onclick=async()=>{
+ if(busy||cur===null)return;busy=true;$('open').disabled=true;
+ try{
+  const data=await call('open',{n:cur,count});
+  reels(data.wins);
+  data.wins.forEach((w,i)=>{const el=$('strip'+i);el.offsetWidth;el.style.transition='transform 1.4s cubic-bezier(.1,.7,.1,1)';el.style.transform='translateX(-'+(11*90-45)+'px)'});
+  $('msg').textContent='Відкриваємо колекційні предмети…';
+  setTimeout(()=>{won=data.wins;$('won').innerHTML=won.map(i=>'<div class="box">'+S.items[i][0]+' '+S.items[i][1]+'</div>').join('');$('msg').textContent='Отримано: '+won.map(i=>S.items[i][1]).join(', ');draw();busy=false},1550);
+ }catch(e){busy=false;alert(e.message);draw()}
+};
+let puzzle={symbols:['🎃','👻','🦇','🍬','🕸️','🧛','🧟','🕯️'],cards:[],opened:[],matched:[]};
+function newPuzzle(){puzzle.cards=[...puzzle.symbols,...puzzle.symbols].sort(()=>Math.random()-.5);puzzle.opened=[];puzzle.matched=[];drawPuzzle()}
+function drawPuzzle(){
+ $('field').innerHTML=puzzle.cards.map((v,i)=>'<button onclick="flip('+i+')" '+(puzzle.matched.includes(i)||puzzle.opened.includes(i)?'disabled':'')+'>'+(puzzle.matched.includes(i)||puzzle.opened.includes(i)?v:'?')+'</button>').join('');
+ $('puzzleInfo').textContent='Знайдено пар: '+puzzle.matched.length/2+' з 8';
+}
+function flip(i){if(puzzle.opened.length>=2||puzzle.matched.includes(i)||puzzle.opened.includes(i))return;puzzle.opened.push(i);drawPuzzle();if(puzzle.opened.length===2){const [a,b]=puzzle.opened;if(puzzle.cards[a]===puzzle.cards[b]){puzzle.matched.push(a,b);puzzle.opened=[];drawPuzzle()}else setTimeout(()=>{puzzle.opened=[];drawPuzzle()},700)}}
+$('resetPuzzle').onclick=newPuzzle;
+async function tab(t){
+ if(busy)return;
+ for(const x of ['menu','shop','bon','inv','puzzle'])$(x).hidden=x!==t;
+ for(const x of ['menu','shop','bon'])$('n-'+x).classList.toggle('on',x===t);
+ if(t!=='shop')cur=null;
+ try{await call('state');draw();if(t==='puzzle'&&!puzzle.cards.length)newPuzzle()}catch(e){$('msg').textContent=e.message}
+}
+tab('menu');
+</script></body></html>`;
 
-function showStatus(message) {
-  const el = document.getElementById("status");
-  el.textContent = message;
-  el.classList.remove("hidden");
-  clearTimeout(showStatus.timer);
-  showStatus.timer = setTimeout(() => el.classList.add("hidden"), 3200);
-}
-function showTab(name) {
-  ["cases","bonuses","inventory","profile"].forEach(tab => {
-    document.getElementById("tab-" + tab).classList.toggle("hidden", tab !== name);
-    document.getElementById("nav-" + tab).classList.toggle("active", tab === name);
-  });
-  render();
-}
-async function api(action, extra = {}) {
-  const response = await fetch("/api", {
-    method:"POST",
-    headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({ action, initData: tg?.initData || "", ...extra })
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok || !data.ok) throw new Error(data.error || "Помилка запиту.");
-  S = data;
-  render();
-  return data;
-}
-async function act(action, extra = {}) {
-  if (busy) return;
-  busy = true;
-  try {
-    const data = await api(action, extra);
-    showStatus(data.message || "Готово!");
-  } catch (error) {
-    showStatus(error.message);
-  } finally {
-    busy = false;
-  }
-}
-async function openCase(caseId) {
-  if (busy) return;
-  busy = true;
-  const rewardBox = document.getElementById("reward");
-  rewardBox.classList.add("hidden");
-  try {
-    const data = await api("open", { caseId });
-    const reward = data.reward;
-    rewardBox.innerHTML = '<div style="text-align:center"><div style="font-size:54px">' +
-      escapeHtml(reward.icon) + '</div><h3>Предмет додано до колекції!</h3><p>' +
-      escapeHtml(reward.name) + '</p></div>';
-    rewardBox.classList.remove("hidden");
-    showStatus("Кейс відкрито безкоштовно!");
-  } catch (error) {
-    showStatus(error.message);
-  } finally {
-    busy = false;
-  }
-}
-async function removeItem(uid) {
-  await act("remove", { itemId:uid });
-}
-async function clearInventory() {
-  if (!S.inventory.length) return showStatus("Колекція вже порожня.");
-  if (!confirm("Очистити всю колекцію?")) return;
-  await act("clearInventory");
-}
-function escapeHtml(value) {
-  return String(value).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-}
-function render() {
-  document.getElementById("balance").textContent = S.balance ?? 5000;
-  document.getElementById("playerName").textContent = S.name || "Гравець";
-  document.getElementById("opened").textContent = S.opened || 0;
-  document.getElementById("itemCount").textContent = S.inventory?.length || 0;
-
-  const cases = document.getElementById("cases");
-  cases.innerHTML = (S.cases || []).map(c => '<article class="case"><div class="emoji">' +
-    escapeHtml(c.icon) + '</div><h3>' + escapeHtml(c.name) + '</h3><p>' +
-    escapeHtml(c.description) + '</p><button class="primary" onclick="openCase(\\'' +
-    escapeHtml(c.id) + '\\')">Відкрити безкоштовно</button></article>').join("");
-
-  const inventory = document.getElementById("inventory");
-  if (!S.inventory?.length) {
-    inventory.innerHTML = '<div class="empty">Тут поки немає предметів.<br>Відкрий безкоштовний кейс!</div>';
-  } else {
-    inventory.innerHTML = S.inventory.map(entry => {
-      const item = (S.items || []).find(i => i.id === entry.itemId);
-      if (!item) return "";
-      return '<div class="item"><div class="emoji">' + escapeHtml(item.icon) +
-        '</div><div class="info"><strong>' + escapeHtml(item.name) +
-        '</strong><small>' + escapeHtml(entry.caseName || "Кейс") +
-        '</small></div><button class="secondary" onclick="removeItem(\\'' +
-        escapeHtml(entry.uid) + '\\')">Прибрати</button></div>';
-    }).join("");
-  }
-
-  const today = new Date().toISOString().slice(0,10);
-  const dailyBtn = document.getElementById("dailyBtn");
-  dailyBtn.disabled = S.lastDaily === today;
-  dailyBtn.textContent = dailyBtn.disabled ? "Бонус уже отримано" : "Забрати +2 ⭐";
-  dailyBtn.style.opacity = dailyBtn.disabled ? ".55" : "1";
-
-  const taskBtn = document.getElementById("taskBtn");
-  taskBtn.disabled = S.taskClaimed || S.opened < 3;
-  taskBtn.textContent = S.taskClaimed ? "Завдання виконано" : S.opened < 3 ? "Відкрий ще " + (3-S.opened) + " кейс(и)" : "Забрати +5 ⭐";
-  taskBtn.style.opacity = taskBtn.disabled ? ".55" : "1";
-}
-(async function init() {
-  try {
-    if (!tg?.initData) {
-      document.body.innerHTML = '<div class="wrap"><div class="hero"><h1>Відкрий VINOR CASES у Telegram</h1><p>Для захищеного входу запусти цей Mini App через кнопку свого Telegram-бота.</p></div></div>';
-      return;
-    }
-    const data = await api("state");
-    render();
-  } catch (error) {
-    document.body.innerHTML = '<div class="wrap"><div class="hero"><h1>Не вдалося увійти</h1><p>' +
-      escapeHtml(error.message) + '</p><p class="muted">Перевір BOT_TOKEN у змінних середовища Render і відкрий Mini App ще раз.</p></div></div>';
-  }
-})();
-</script>
-</body>
-</html>`;
-
-app.get("/", (_req, res) => {
-  res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.send(html);
-});
-
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`VINOR CASES запущено на порті ${PORT}`);
-});
+app.get("/", (_req, res) => res.type("html").send(html));
+app.get("/health", (_req, res) => res.json({ ok: true, service: "VINOR CASES" }));
+app.listen(PORT, "0.0.0.0", () => console.log(`VINOR CASES running on port ${PORT}`));
