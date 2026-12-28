@@ -3,15 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "VINOR CASES Telegram Mini App",
-  "main": "app.js",
   "scripts": {
     "start": "node app.js"
   },
   "dependencies": {
     "express": "^4.21.2"
-  },
-  "engines": {
-    "node": ">=20"
   }
 }
