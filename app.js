@@ -186,7 +186,7 @@ function renderInv() {
   items.forEach(it => {
     const div = document.createElement('div');
     div.className = 'row';
-    div.innerHTML = `<span>${it[0]} ${it[1]}</span><span>${it[2]} ⭐</span>`;
+div.innerHTML = '<span>${it[0]}</span><span>${it[1]}</span><span>${it[2]}</span>';
     list.appendChild(div);
   });
 }
