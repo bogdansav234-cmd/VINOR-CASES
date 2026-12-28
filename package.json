@@ -1,7 +1,6 @@
 {
   "name": "vinor-cases",
   "version": "1.0.0",
-  "description": "VINOR CASES Telegram WebApp server for Render",
   "main": "app.js",
   "scripts": {
     "start": "node app.js"
