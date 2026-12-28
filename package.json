@@ -2,13 +2,12 @@
 {
   "name": "vinor-cases",
   "version": "1.0.0",
-  "description": "VINOR CASES Telegram Mini App",
   "type": "module",
   "main": "app.js",
   "scripts": {
     "start": "node app.js"
   },
   "dependencies": {
-    "express": "^4.21.2"
+    "express": "^5.2.1"
   }
 }
