@@ -62,10 +62,11 @@ const I=[["🧸","Ведмедик",13],["💝","Серце",13],["🌹","Роз
 const C=[["Фармкейс","🎃",7,[30,0,0,0,0,0,0,0,0,70]], ["Стартовий","👻",15,[20,20,10,10,2,2,0.5,0.5,0,35]],
      ["Неоновий","🦇",38,[17.5,17.5,21,21,9,9,0.5,0.5,0,4]], ["NFT кейс","🧛",75,[0,0,16,16,20,20,12,12,1,3]]];
 let D={bal:0,inv:[],day:'',opened:0,task:false};
-try{D=JSON.parse(localStorage.vinor6)||D}catch(e){}
+try{D=JSON.parse(localStorage.vinortest)||D}catch(e){}
 const ADMIN_ID=0; // впишіть сюди свій Telegram ID замість 0
-if(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user&&tg.initDataUnsafe.user.id===ADMIN_ID&&!D.admin){D.admin=true;D.bal+=1000}
-let G=null;
+if(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user&&tg.initDataUnsafe.user.id===ADMIN_ID&&!D.admin5k){D.admin5k=true;D.bal+=5000}
+if(!D.t5000){D.t5000=true;D.bal+=5000}
+let G=D.mine||null;
 const mult=(k,m)=>{let x=.9;for(let i=0;i<k;i++)x*=(25-i)/(25-m-i);const b=.9;return (x+b)/2};
 function roll(w){let r=Math.random()*100;for(let i=0;i<w.length;i++){r-=w[i];if(r<0)return i}return 9}
 async function call(a,{n,bet,m}={}){
@@ -80,7 +81,7 @@ async function call(a,{n,bet,m}={}){
  else if(a==='pick'&&G&&!G.open.includes(n)){if(G.mines.includes(n)){out.boom=G.mines;out.text='Міна! Ставка згоріла.';G=null}else{G.open.push(n);if(G.open.length===25-G.m)a='cash'}}
  if(a==='cash'&&G&&G.open.length){const w=Math.floor(G.bet*mult(G.open.length,G.m));D.bal+=w;out.boom=G.mines;out.text='Забрано: '+w;G=null}
  if(G){const x=mult(G.open.length,G.m);out.game={open:G.open,x:x.toFixed(2),cash:Math.floor(G.bet*x),chance:Math.round((25-G.m-G.open.length)/(25-G.open.length)*100)}}
- try{localStorage.vinor6=JSON.stringify(D)}catch(e){}
+ D.mine=G;try{localStorage.vinortest=JSON.stringify(D)}catch(e){}
  const u=tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user;
  return S={...out,...D,I,C,name:u?u.first_name:'Гравець'};
 }
@@ -98,7 +99,7 @@ function draw(){
  $('task').disabled=S.opened<3||S.task;
  const g=S.game,end=S.boom;
  $('field').innerHTML=Array.from({length:25},(_,i)=>`<button aria-label="Клітинка ${i+1}" onclick="pick(${i})">${end&&end.includes(i)?'💣':(g&&g.open.includes(i))||end?'🎁':''}</button>`).join('');
- $('bet').disabled=$('mc').disabled=!!g;$('play').textContent=g?'Забрати '+(g.open.length?g.cash:''):'Почати';
+ $('bet').disabled=$('mc').disabled=!!g;$('play').textContent=g?(g.open.length?'Забрати '+g.cash+' ⭐':'Відкрий клітинку'):'Почати';
  $('info').textContent=S.text||(g?'Множник ×'+g.x+'. Шанс безпечної клітинки '+g.chance+'%':'Натисни «Почати»');
 }
 async function act(a,extra){if(busy)return;busy=true;const r=await call(a,extra);busy=false;if(r)draw()}
